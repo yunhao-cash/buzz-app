@@ -519,8 +519,11 @@ incomplete. A partial read still adds the agents it lists. A reference
 addresses nobody, so it does not replace the toolbar's agents. The draft mutes
 a reference's chip and names it in the same notice as a DM, in a New chat too.
 
-Editing a message adds no recipients, so its composer shows neither the
-outside row nor the notice.
+Editing a channel message offers **Add when I save** for nonmembers picked
+during the edit, including the viewer's own agents. Each switch starts off.
+Saving waits for the selected additions. A failure keeps the edit open.
+Preserved and pasted links alone never prompt. Edits send no new mention
+notifications, even when someone joins. DM and Solo edits offer no additions.
 
 An agent from the viewer's other communities (section 1, item 3) is not a
 member here and cannot be added until it joins this community. It is not in

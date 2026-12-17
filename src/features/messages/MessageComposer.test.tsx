@@ -11962,6 +11962,73 @@ it.each([
   expect(h.input().querySelector(".inline-chip")).toBeNull();
 });
 
+function editWithNonmember(add: () => Promise<void>) {
+  const h = mount({}, undefined, first.pubkey);
+  const list = {
+    status: "ready",
+    channels: [
+      { id: "channel", channelType: "stream", members: [first.pubkey] },
+    ],
+  };
+  Object.assign(h.session, {
+    channels: { ...h.session.channels, list: () => list },
+    memberAdditions: { add },
+  });
+  const original = `[@Mira](${profileTarget("d".repeat(64))})`;
+  h.setRows([editableMessage({ content: original })]);
+  fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+  act(() => {
+    h.commands().insertMention(second);
+  });
+  return h;
+}
+
+it("adds only the selected nonmember before saving a channel edit", async () => {
+  const pending = deferred<void>();
+  const add = vi.fn(() => pending.promise);
+  const h = editWithNonmember(add);
+  expect(outsideNotice()).not.toHaveTextContent("Mira");
+  const toggle = screen.getByRole("switch", { name: "Add Honey when I save" });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  h.submit();
+  await waitFor(() =>
+    expect(add).toHaveBeenCalledExactlyOnceWith("channel", second.pubkey),
+  );
+  expect(h.messages.edit).not.toHaveBeenCalled();
+  await act(async () => pending.resolve());
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  expect(h.messages.edit.mock.calls[0]?.[1]).toContain(
+    profileTarget(second.pubkey),
+  );
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
+it("keeps an edit after a failed add and forgets the choice when the mention is removed", async () => {
+  const add = vi.fn(async () => {
+    throw new Error("Add denied");
+  });
+  const h = editWithNonmember(add);
+  const toggle = () =>
+    screen.getByRole("switch", { name: "Add Honey when I save" });
+  fireEvent.click(toggle());
+  h.submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Add denied");
+  expect(h.messages.edit).not.toHaveBeenCalled();
+  expect(toggle()).toBeChecked();
+  h.fill("Updated text ");
+  expect(
+    screen.queryByRole("group", { name: "People outside this channel" }),
+  ).toBeNull();
+  act(() => {
+    h.commands().insertMention(second);
+  });
+  expect(toggle()).not.toBeChecked();
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  expect(add).toHaveBeenCalledOnce();
+});
+
 it("inserts readable literal mention links without new notification recipients during edits", () => {
   const h = mount({}, undefined, first.pubkey);
   h.setRows([editableMessage()]);

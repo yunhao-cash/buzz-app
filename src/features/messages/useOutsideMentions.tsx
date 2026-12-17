@@ -100,6 +100,7 @@ export function useOutsideMentions({
   channelId,
   channelName,
   recipients,
+  editing,
   sending,
   focusComposer,
 }: {
@@ -107,6 +108,7 @@ export function useOutsideMentions({
   channelId: string;
   channelName: string;
   recipients: readonly MentionRecipient[];
+  editing: boolean;
   /** A send is preparing: the switches it read are fixed until it ends. */
   sending: boolean;
   focusComposer(): void;
@@ -157,7 +159,7 @@ export function useOutsideMentions({
   // take a switch too.
   // A DM add can't be undone, so there every agent takes a switch.
   const relay = undoSession(session);
-  const undoable = !!relay && !dm;
+  const undoable = !!relay && !dm && !editing;
   const own = members && canAdd ? ownAgents(session) : undefined;
   // The owner's agents from other communities are brought in at send, where
   // that can add them.
@@ -166,17 +168,18 @@ export function useOutsideMentions({
       ? (agents?.joinable() ?? []).map((agent) => agent.pubkey)
       : [],
   );
-  const outside = members
-    ? recipients.filter(
-        (person, index) =>
-          !members.includes(person.pubkey) &&
-          (!dm || person.agent || knownAgent(session, person.pubkey)) &&
-          !joinsOnSend(person, own, undoable) &&
-          !elsewhere.has(person.pubkey) &&
-          recipients.findIndex((item) => item.pubkey === person.pubkey) ===
-            index,
-      )
-    : [];
+  const outside =
+    members && !(editing && dm)
+      ? recipients.filter(
+          (person, index) =>
+            !members.includes(person.pubkey) &&
+            (!dm || person.agent || knownAgent(session, person.pubkey)) &&
+            !joinsOnSend(person, own, undoable) &&
+            !elsewhere.has(person.pubkey) &&
+            recipients.findIndex((item) => item.pubkey === person.pubkey) ===
+              index,
+        )
+      : [];
   // A person taken out of the draft forgets their choice.
   const kept = chosen.filter((key) =>
     outside.some((person) => person.pubkey === key),
@@ -286,7 +289,7 @@ export function useOutsideMentions({
         release() {},
       };
     // Only a complete read tells a name is not the viewer's agent.
-    if (!session.agentChoices.snapshot().complete) {
+    if (!editing && !session.agentChoices.snapshot().complete) {
       await session.agentChoices.refresh().catch(() => {});
       signal.throwIfAborted();
     }
@@ -398,6 +401,7 @@ export function useOutsideMentions({
     return { references, announce() {}, release() {} };
   }
 
+  const action = editing ? "save" : "send";
   const place = dm ? "DM" : "channel";
   const strip = outside.length ? (
     <fieldset
@@ -430,7 +434,8 @@ export function useOutsideMentions({
               {on ? (
                 <>
                   <strong>{person.name}</strong> will be added to this {place}{" "}
-                  when you send.
+                  when you {action}.
+                  {editing && " Edits don't send mention notifications."}
                   {dm ? (
                     <span className={styles.warning}>
                       {" "}
@@ -462,10 +467,10 @@ export function useOutsideMentions({
                   pointer.current = true;
                 }}
               >
-                <label htmlFor={control}>Add when I send</label>
+                <label htmlFor={control}>Add when I {action}</label>
                 <Switch
                   id={control}
-                  aria-label={`Add ${person.name} when I send`}
+                  aria-label={`Add ${person.name} when I ${action}`}
                   checked={on}
                   disabled={sending}
                   onKeyDown={refuseEnter}
@@ -487,6 +492,19 @@ export function useOutsideMentions({
       .filter((person) => !canAdd || !chosen.includes(person.pubkey))
       .map((person) => person.pubkey),
     prepare,
+    beforeSave:
+      editing && canAdd && kept.length
+        ? async (signal: AbortSignal) => {
+            const selected = outside.filter((person) =>
+              kept.includes(person.pubkey),
+            );
+            const decision = await prepare(selected, signal, () => true);
+            if (decision.references.length)
+              throw new Error(
+                "You can no longer add members here. Review your edit.",
+              );
+          }
+        : undefined,
     strip,
     /** The draft was replaced (a saved or peer revision): its choices go. */
     reset() {

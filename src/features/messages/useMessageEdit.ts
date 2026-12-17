@@ -1,7 +1,14 @@
-import { messageEditText, validateMessageEdit } from "./message-edit";
+import { scanMarkdown } from "../relay/message-content";
+import type { MentionRecipient } from "./mention-draft";
+import {
+  editMentionText,
+  messageEditText,
+  validateMessageEdit,
+} from "./message-edit";
 import {
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -73,8 +80,24 @@ export function useCloseAfterPaint(active: boolean, close: () => void) {
 }
 
 /** Edit delivery uses the session outbox; the composer owns input and draft restoration. */
-export function useMessageEdit(session: ComposerSession, restore: () => void) {
+export function useMessageEdit(
+  session: ComposerSession,
+  restore: () => void,
+  text: string,
+) {
   const [target, setTarget] = useState<ChannelMessage | DraftMessageEdit>();
+  const [picks, setPicks] = useState(() => new Map<string, MentionRecipient>());
+  const mentions = useMemo(() => {
+    if (!picks.size) return [];
+    return scanMarkdown(text).links.flatMap(({ position }) => {
+      const person =
+        position &&
+        picks.get(text.slice(position.start.offset, position.end.offset));
+      return person ? [person] : [];
+    });
+  }, [picks, text]);
+  const adding = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => adding.current?.abort(), []);
   const [draftSaving, setDraftSaving] = useState(false);
   const [operation, setOperation] = useState<string>();
   const submitted = useRef<string | undefined>(undefined);
@@ -96,6 +119,8 @@ export function useMessageEdit(session: ComposerSession, restore: () => void) {
     [target],
   );
   const close = () => {
+    adding.current?.abort();
+    setPicks(new Map());
     if (target && "cancelDraft" in target) target.cancelDraft();
     restore();
     setTarget(undefined);
@@ -116,6 +141,15 @@ export function useMessageEdit(session: ComposerSession, restore: () => void) {
   }, [deleted]);
   return {
     target,
+    picked(people: readonly MentionRecipient[]) {
+      setPicks((previous) => {
+        const next = new Map(previous);
+        for (const person of people)
+          next.set(editMentionText(person, ""), person);
+        return next;
+      });
+    },
+    mentions,
     busy,
     locked: !!operation || draftSaving,
     retryable,
@@ -142,8 +176,12 @@ export function useMessageEdit(session: ComposerSession, restore: () => void) {
       initial.current = draft.content;
       return draft.content;
     },
-    save(body: string, current: ChannelMessage | undefined) {
-      if (!target || submitted.current || draftSaving) return;
+    async save(
+      body: string,
+      getCurrent?: () => ChannelMessage | undefined,
+      beforeSave?: (signal: AbortSignal) => Promise<void>,
+    ) {
+      if (!target || submitted.current || draftSaving || adding.current) return;
       if ("saveDraft" in target) {
         setDraftSaving(true);
         void target
@@ -155,24 +193,41 @@ export function useMessageEdit(session: ComposerSession, restore: () => void) {
         return;
       }
       if (!body.trim()) return;
-      if (!current || !lastEditableMessage(session, [current])) {
-        setError("This message is no longer available to edit.");
-        return;
-      }
-      if (source(current) !== source(target)) {
-        setError(
-          "This message changed while you were editing. Copy your changes, then cancel and reopen it.",
-        );
-        return;
-      }
-      if (body === initial.current || body === source(target)) {
-        close();
-        return;
-      }
+      const checkedTarget = () => {
+        const current = getCurrent?.();
+        if (!current || !lastEditableMessage(session, [current]))
+          throw new Error("This message is no longer available to edit.");
+        if (source(current) !== source(target))
+          throw new Error(
+            "This message changed while you were editing. Copy your changes, then cancel and reopen it.",
+          );
+        return current;
+      };
       try {
+        let current = checkedTarget();
+        if (body === initial.current || body === source(target)) {
+          close();
+          return;
+        }
+        const content = validateMessageEdit(target, source(target), body);
+        if (beforeSave) {
+          const controller = new AbortController();
+          adding.current = controller;
+          setDraftSaving(true);
+          try {
+            await beforeSave(controller.signal);
+          } catch (reason) {
+            if (!controller.signal.aborted) throw reason;
+          } finally {
+            adding.current = undefined;
+            setDraftSaving(false);
+          }
+          if (controller.signal.aborted) return;
+          current = checkedTarget();
+        }
         const id = session.messages.edit(
           target.id,
-          validateMessageEdit(target, source(target), body),
+          content,
           current.attachmentSourceId ?? current.id,
         );
         submitted.current = id;

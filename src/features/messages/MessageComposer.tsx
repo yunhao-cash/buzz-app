@@ -1556,16 +1556,6 @@ function Composer({
   const bringing = useBringAgents(session, agents, channelId, () => {
     if (permitted.current) input.current?.focus();
   });
-  const outside = useOutsideMentions({
-    session,
-    channelId,
-    channelName,
-    recipients: value.recipients,
-    sending: sending || admitting,
-    focusComposer: () => {
-      if (permitted.current) input.current?.focus();
-    },
-  });
   const oldAgents = useOldAgentMentions(agents, () => {
     if (permitted.current) input.current?.focus();
   });
@@ -1752,12 +1742,25 @@ function Composer({
     saved.restore();
     focusRestoredDraft.current = true;
     beforeEdit.current = undefined;
+    outside.reset();
     setError(undefined);
     caret.current = undefined;
     setLinkEdit(null);
     completion.invalidate();
   };
-  const editing = useMessageEdit(session, restoreBeforeEdit);
+  const editing = useMessageEdit(session, restoreBeforeEdit, value.text);
+  const channelEdit = !!editing.target && !("saveDraft" in editing.target);
+  const outside = useOutsideMentions({
+    session,
+    channelId,
+    channelName,
+    recipients: channelEdit ? editing.mentions : value.recipients,
+    editing: channelEdit,
+    sending: sending || admitting || editing.locked,
+    focusComposer: () => {
+      if (permitted.current) input.current?.focus();
+    },
+  });
   /** The scheduled message the composer is rewriting, its send time, the
    * reply parent and media target it keeps, and whether its files show as
    * chips (in `scheduledFiles`) rather than links in its text. */
@@ -1794,6 +1797,12 @@ function Composer({
       ? []
       : (session.channels.window?.(channelId).rows ?? [])
     ).filter((row) => !row.threadRootId);
+  const { currentEdit } = useLatestCallbacks({
+    currentEdit: () =>
+      permitted.current && !editDisabled
+        ? editableRows().find((row) => row.id === editing.target?.id)
+        : undefined,
+  });
   // A member not yet known to be an agent (say, an unloaded profile) is a
   // person: routing stays off and mentions in the text decide.
   const routing =
@@ -2765,9 +2774,9 @@ function Composer({
   ) {
     const field = input.current;
     if (!editable() || !field || typeof text !== "string") return false;
-    // Edits replace prose; they do not change the original notification recipients.
-    if (editing.target && recipient) {
-      text = editMentionText(recipient, terminator);
+    const editPick = editing.target && recipient;
+    if (editPick) {
+      text = editMentionText(editPick, terminator);
       recipient = undefined;
       terminator = undefined;
     }
@@ -2788,6 +2797,7 @@ function Composer({
       setError("Message is too long to insert text");
       return false;
     }
+    if (editPick) editing.picked([editPick]);
     if (recipient) rememberMention(session, channelId, recipient.pubkey);
     setError(undefined);
     return inserted;
@@ -3132,12 +3142,15 @@ function Composer({
     )
       return false;
     // Message edits only add references, never new notification intent.
-    if (editing.target)
-      return insert(
+    if (editing.target) {
+      const inserted = insert(
         unique.map((person) => editMentionText(person)).join(""),
         undefined,
         range,
       );
+      if (inserted) editing.picked(unique);
+      return inserted;
+    }
     const admitted = admits();
     if (unique.some((person) => !admitted(person.pubkey))) {
       setError(
@@ -3728,7 +3741,7 @@ function Composer({
     if (editing.target) {
       if (editDisabled || editing.locked) return;
       if ("saveDraft" in editing.target) {
-        editing.save(composerMarkdown(valueRef.current), undefined);
+        void editing.save(composerMarkdown(valueRef.current));
         return;
       }
       if (
@@ -3751,9 +3764,10 @@ function Composer({
         }
         return;
       }
-      editing.save(
+      void editing.save(
         composerMarkdown(valueRef.current),
-        editableRows().find((row) => row.id === editing.target?.id),
+        currentEdit,
+        outside.beforeSave,
       );
       return;
     }
@@ -5051,7 +5065,9 @@ function Composer({
           announcementHost,
         )}
       <ComposerDockSlot dockRef={composerView ? dockRef : undefined}>
-        {active && !editing.target && !submission ? outside.strip : null}
+        {active && (!editing.target || channelEdit) && !submission
+          ? outside.strip
+          : null}
         {active && outsidePlace !== "channel" ? (
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
